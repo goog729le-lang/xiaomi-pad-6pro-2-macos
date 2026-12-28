@@ -94,15 +94,59 @@ jobs:
           bash scripts/build-mac.sh images
           df -h /
 
+      - name: Restore cached TurnipMetal.bundle
+        id: cache-turnip
+        uses: actions/cache/restore@v4
+        with:
+          path: mipad/turnip-metal/work/TurnipMetal.bundle
+          key: turnip-metal-${{ inputs.macos_runner || 'macos-26-intel' }}-${{ hashFiles('mipad/source/scripts/build-turnip-metal.py', 'mipad/source/userland/metal/**') }}
+
       - name: Step driver (TurnipMetal for Adreno 730)
+        if: steps.cache-turnip.outputs.cache-hit != 'true'
         working-directory: mipad/source
         run: |
           bash scripts/build-mac.sh driver
           df -h /
 
-      - name: Step system (SHNGROOT + hash verification)
+      - name: Save TurnipMetal.bundle cache and reclaim build intermediates
+        run: |
+          [ -d mipad/turnip-metal/work/TurnipMetal.bundle ] || { echo "TurnipMetal.bundle missing" >&2; exit 1; }
+          ls -lh mipad/turnip-metal/work/TurnipMetal.bundle/Contents/MacOS/TurnipMetal \
+                 mipad/turnip-metal/work/TurnipMetal.bundle/Contents/Resources/libAdrenoCompiler.dylib
+          du -sh mipad/turnip-metal/work/TurnipMetal.bundle mipad/turnip-metal/work
+          # Keep only the finished bundle (saves ~30-50 GiB before blank.dbr + SHNGROOT)
+          find mipad/turnip-metal/work -mindepth 1 -maxdepth 1 ! -name TurnipMetal.bundle ! -name '*.log' -exec rm -rf {} +
+          df -h /
+
+      - name: Persist TurnipMetal.bundle to cache immediately
+        if: steps.cache-turnip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: mipad/turnip-metal/work/TurnipMetal.bundle
+          key: ${{ steps.cache-turnip.outputs.cache-primary-key }}
+
+      - name: Step system (prepare root policies + SHNGROOT + hash verification)
         working-directory: mipad/source
         run: |
+          PROJ="$(dirname "$PWD")"
+          T="$PROJ/tools"
+          export PATH="$T/bin:$T/env/bin:$T/cargo/bin:$T/mtools/bin:$T/platform-tools:/usr/bin:/bin:/usr/sbin:/sbin"
+          export PYTHONDONTWRITEBYTECODE=1
+          export UNIXNU_ROOT="$PROJ/UniXNU"
+          export UNIXNU_KERNELCACHE="$PROJ/UniXNU/out/ipsw/26C5035r/kernelcache.decompressed"
+          export UNIXNU_DEVICE="$("$T/env/bin/python3" scripts/liuqin_variant.py --ram 8 --prepare build/liuqin-device-8gb)"
+          # Generate pack/blank.dbr once (reused by both prepare-macos-install.py and build-mac.sh pack)
+          mkdir -p "$PROJ/pack"
+          if [ ! -f "$PROJ/pack/blank.dbr" ]; then
+            UUID=$(sed -n 's/^CONFIG_XNU_OWNER_DATA_VOLUME_UUID="\([0-9A-F-]*\)"$/\1/p' configs/liuqin_macos_defconfig)
+            GIB=$("$T/env/bin/python3" scripts/liuqin_variant.py --ram 8 --data-gib)
+            sudo /usr/bin/env PYTHONDONTWRITEBYTECODE=1 "$T/env/bin/python3" "$PROJ/UniXNU/scripts/make-macos-data-seed.py" \
+              "$PROJ/UniXNU/out/ipsw/26C5035r/141-22233-021.dmg" "$PROJ/pack/blank.dbr" \
+              --gib "$GIB" --volume-uuid "$UUID" --skip-setup
+            sudo chown "$(id -u)" "$PROJ/pack/blank.dbr"
+          fi
+          UNIXNU_DATA_RAMDISK="$PROJ/pack/blank.dbr" "$T/env/bin/python3" scripts/prepare-macos-install.py --page-size 16k
+          df -h /
           bash scripts/build-mac.sh system
           rm -f ../first-start/userdata-root.simg
           df -h /
@@ -145,7 +189,7 @@ jobs:
           name: liuqin-8g-macos-logs
           path: |
             mipad/status-app.log
-            mipad/UniXNU/out/liuqin/**/logs/*.log
+            mipad/UniXNU/out/liuqin/macos-27.3-26C5035r/*/logs/*.log
             mipad/turnip-metal/work/*.log
           retention-days: 7
           if-no-files-found: warn
