@@ -28,6 +28,10 @@ usb() {
     mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 $g/functions/acm.GS0 || return
     echo 0x1d6b >$g/idVendor
     echo 0x0104 >$g/idProduct
+    echo 0x0200 >$g/bcdUSB
+    echo 0xEF >$g/bDeviceClass
+    echo 0x02 >$g/bDeviceSubClass
+    echo 0x01 >$g/bDeviceProtocol
     echo 'macOS installer' >$g/strings/0x409/product
     echo liuqin >$g/strings/0x409/manufacturer
     echo ACM >$g/configs/c.1/strings/0x409/configuration

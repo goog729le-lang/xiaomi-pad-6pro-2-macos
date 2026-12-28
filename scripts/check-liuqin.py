@@ -99,7 +99,7 @@ def main():
         '12': dict(high_end=0xA80000000, high_main=0x8E8000000, userdata=241556238336,
                    touch_fw='touch-fw=0', panel='CSOT'),
         '8': dict(high_end=0x980000000, high_main=0x840000000, userdata=113596411904,
-                  touch_fw='touch-fw=1', panel='Tianma'),
+                  touch_fw='touch-fw=0', panel='CSOT'),
     }
     if ram_gb not in layouts:
         errors.append(f'unsupported LIUQIN_RAM_GB value: {ram_gb}')

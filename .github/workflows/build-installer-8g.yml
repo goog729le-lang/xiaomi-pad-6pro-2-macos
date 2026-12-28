@@ -1,0 +1,194 @@
+name: Build liuqin 8GB CSOT installer.img
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Installer version (X.Y.Z)"
+        type: string
+        default: "0.1.8"
+      macos_runner:
+        description: "macOS runner (Apple Silicon required by build-mac.sh tools)"
+        type: choice
+        options: ["macos-26", "macos-15"]
+        default: "macos-26"
+      changes:
+        description: "Release summary written into installer.json"
+        type: string
+        default: "8 GB + 128 GB CSOT (m81_42_02_0b), PR #1/#3/#4/#7, Windows ACM serial fix"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-8g-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  LIUQIN_RAM_GB: "8"
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+
+jobs:
+  build-pack:
+    runs-on: ${{ inputs.macos_runner || 'macos-26' }}
+    timeout-minutes: 360
+    steps:
+      - name: Check disk and select Xcode
+        run: |
+          uname -a
+          df -h /
+          # Free space on ephemeral runner if needed (keep macOS + newest Xcode 26 SDK intact)
+          XCODE_DEV=""
+          for c in /Applications/Xcode_26*.app/Contents/Developer /Applications/Xcode.app/Contents/Developer; do
+            [ -d "$c/Platforms/iPhoneOS.platform" ] && XCODE_DEV="$c"
+          done
+          [ -n "$XCODE_DEV" ] || { echo "No full Xcode installation found" >&2; exit 1; }
+          echo "Using DEVELOPER_DIR=$XCODE_DEV"
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          ls -d /Applications/Xcode*.app || true
+          sudo xcode-select -s "$XCODE_DEV"
+          xcodebuild -version
+          # Reclaim unneeded simulator runtimes / Android SDK if disk free < 120 GiB
+          AVAIL_KB=$(df -k / | awk 'NR==2{print $4}')
+          echo "Available KiB before cleanup: $AVAIL_KB"
+          if [ "$AVAIL_KB" -lt 125829120 ]; then
+            sudo rm -rf /usr/local/lib/android /Library/Developer/CoreSimulator/Caches/* ~/.dotnet /usr/local/share/dotnet || true
+            xcrun simctl delete unavailable || true
+          fi
+          df -h /
+
+      - name: Checkout repository into build workspace
+        uses: actions/checkout@v4
+        with:
+          path: mipad/source
+          persist-credentials: false
+
+      - name: Host variant checks
+        working-directory: mipad/source
+        run: |
+          python3 scripts/liuqin_variant.py --ram 8 --data-gib
+          python3 scripts/liuqin_variant.py --ram 8 --touch-fw
+          LIUQIN_RAM_GB=8 python3 scripts/check-low-memory.py
+          LIUQIN_RAM_GB=8 python3 scripts/check-start-touch.py
+
+      - name: Step tools
+        working-directory: mipad/source
+        run: |
+          bash scripts/build-mac.sh tools
+          df -h /
+
+      - name: Step sources
+        working-directory: mipad/source
+        run: |
+          bash scripts/build-mac.sh sources
+          df -h /
+
+      - name: Step images (fetch macOS 27.3 26C5035r from Apple CDN)
+        working-directory: mipad/source
+        run: |
+          bash scripts/build-mac.sh images
+          df -h /
+
+      - name: Step driver (TurnipMetal for Adreno 730)
+        working-directory: mipad/source
+        run: |
+          bash scripts/build-mac.sh driver
+          df -h /
+
+      - name: Step system (SHNGROOT + hash verification)
+        working-directory: mipad/source
+        run: |
+          bash scripts/build-mac.sh system
+          rm -f ../first-start/userdata-root.simg
+          df -h /
+
+      - name: Step pack (8 GB CSOT)
+        working-directory: mipad/source
+        env:
+          VER: ${{ inputs.version || '0.1.8' }}
+        run: |
+          bash scripts/build-mac.sh pack "$VER"
+          ls -lh "../pack/$VER"
+          df -h /
+
+      - name: Stage pack and EDK2 TianoCompress sources
+        env:
+          VER: ${{ inputs.version || '0.1.8' }}
+        run: |
+          mkdir -p upload/edk2-subset/BaseTools/Source/C upload/edk2-subset/MdePkg
+          cp -R "mipad/pack/$VER" upload/pack
+          EDK2_DIR=$(ls -d mipad/UniXNU/out/feeds/mu_basecore-* | head -n 1)
+          echo "EDK2_DIR=$EDK2_DIR"
+          cp -R "$EDK2_DIR/BaseTools/Source/C/TianoCompress" upload/edk2-subset/BaseTools/Source/C/
+          cp -R "$EDK2_DIR/BaseTools/Source/C/Common" upload/edk2-subset/BaseTools/Source/C/
+          cp -R "$EDK2_DIR/BaseTools/Source/C/Include" upload/edk2-subset/BaseTools/Source/C/
+          cp -R "$EDK2_DIR/MdePkg/Include" upload/edk2-subset/MdePkg/
+          ls -la upload upload/pack
+
+      - name: Upload pack artifact (no Apple OS/kernel/account binaries)
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-8g-pack
+          path: upload/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload build logs on failure or completion
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-8g-macos-logs
+          path: |
+            mipad/status-app.log
+            mipad/UniXNU/out/liuqin/**/logs/*.log
+            mipad/turnip-metal/work/*.log
+          retention-days: 7
+          if-no-files-found: warn
+
+  build-installer:
+    needs: build-pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            gcc-aarch64-linux-gnu make clang lld llvm device-tree-compiler zstd dpkg python3-fonttools
+
+      - name: Download pack artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: liuqin-8g-pack
+          path: dl
+
+      - name: Build installer.img (8 GB + 128 GB CSOT)
+        env:
+          CHANGES: ${{ inputs.changes }}
+        run: |
+          mkdir -p out
+          LIUQIN_RAM_GB=8 python3 scripts/build-installer.py \
+            --pack dl/pack \
+            --edk2 dl/edk2-subset \
+            --changes "$CHANGES" \
+            out/installer.img
+          ls -lh out/installer.img out/installer.json
+          cat out/installer.json
+          sha256sum out/installer.img
+
+      - name: Upload 8 GB installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-8g-installer
+          path: |
+            out/installer.img
+            out/installer.json
+          retention-days: 14
+          if-no-files-found: error

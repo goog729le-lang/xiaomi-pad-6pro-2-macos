@@ -174,14 +174,18 @@ def main():
     parser.add_argument('--ram', help='RAM variant: 12 (default) or 8; defaults to LIUQIN_RAM_GB or 12')
     parser.add_argument('--prepare', type=Path, metavar='DIR', help='write the variant device overlay and print its path')
     parser.add_argument('--data-gib', action='store_true', help="print the variant's payload data size")
+    parser.add_argument('--touch-fw', action='store_true', help="print the variant's touch-fw value (0=CSOT, 1=TM)")
     args = parser.parse_args()
     ram_gb = ram(args.ram)
     if args.prepare:
         print(prepare(REPO, ram_gb, args.prepare))
     elif args.data_gib:
         print(board_for(REPO, ram_gb)['payload']['runtime']['data_gib'])
+    elif args.touch_fw:
+        kargs = board_for(REPO, ram_gb)['payload']['kernel_args']
+        print(next((a.split('=', 1)[1] for a in kargs if a.startswith('touch-fw=')), '0'))
     else:
-        parser.error('choose --prepare DIR or --data-gib')
+        parser.error('choose --prepare DIR, --data-gib, or --touch-fw')
 
 
 if __name__ == '__main__':
