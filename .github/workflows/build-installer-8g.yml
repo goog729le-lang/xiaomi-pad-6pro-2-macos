@@ -1,6 +1,9 @@
 name: Build liuqin 8GB CSOT installer.img
 
 on:
+  push:
+    branches:
+      - liuqin-8g-csot
   workflow_dispatch:
     inputs:
       version:
