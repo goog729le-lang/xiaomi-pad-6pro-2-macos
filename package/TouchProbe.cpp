@@ -45,6 +45,11 @@ volatile uint32_t native_touch_stage_req, native_touch_stage_done, native_touch_
 volatile int native_touch_error;
 volatile int native_touch_last_x = -1, native_touch_last_y = -1;
 volatile uint32_t native_touch_diag[8]; // [0]=ver [1]=pid [2]=absX [3]=absY [4]=is16bit [5]=rawX [6]=rawY [7]=pkt0_3
+// Contact continuity diagnostics: [0] active frames, [1] empty frames while a contact was held, [2] those carrying a
+// release status (st=3), [3] those without, [4] all-0xFF empty frames ignored as transient, [5] ms from the last active
+// frame to the last empty frame, [6] contacts before the last empty frame, [7]/[8] first eight packet bytes of the last
+// empty frame, [9] longest contact time (ms). Read in kern.unixnu_disp_diag.
+volatile uint32_t native_touch_hold_diag[12];
 // Latest finger set for the HID digitizer source (see NativeHidInput); sequence is odd while being written.
 volatile uint32_t native_touch_seq;
 volatile uint32_t native_touch_count;
@@ -942,6 +947,8 @@ static void touchThread(void *, wait_result_t) {
         unsigned prevCount = 0;
         uint64_t liftGuardTicks = 0;
         nanoseconds_to_absolutetime(50000000ull, &liftGuardTicks);   // 50 ms safety poll while fingers are down
+        uint64_t lastContactAt = 0, contactStartAt = 0;
+        bool pendingBlankLift = false;
         // NT36532 hardware coordinate packet at event_buf: 65 bytes (10 fingers x 6 bytes + 5 trailer bytes).
         // nvt_read() strips the SPI address+dummy bytes, so slot i sits at pkt[6*i] (offset 0, not 1).
         constexpr size_t kCoordPacketLen = 65;
@@ -1008,12 +1015,13 @@ static void touchThread(void *, wait_result_t) {
             if ((++rowTick & 255) == 0) rows(*s);
             const uint64_t processAt = touchTicks();
             struct nvt_contact out[NVT_SLOTS];
-            unsigned n = 0;
+            unsigned n = 0, releases = 0;
             for (unsigned i = 0; i < 10 && n < NVT_SLOTS; ++i) {
                 const unsigned pos = 6 * i;
                 const uint8_t id = static_cast<uint8_t>(pkt[pos] >> 3);
                 if (id == 0 || id > 10) continue;
                 const uint8_t st = static_cast<uint8_t>(pkt[pos] & 0x07);
+                if (st == 3) { ++releases; continue; }
                 if (st != 1 && st != 2) continue;
                 unsigned rawX, rawY, area;
                 if (is16Bit) {
@@ -1051,7 +1059,47 @@ static void touchThread(void *, wait_result_t) {
             native_touch_valid = native_touch_valid + 1;
             native_touch_frames = native_touch_frames + 1;
             native_touch_loop_step = 7;
-            if ((n > 0 || prevCount > 0) && !gScriptedDown) {
+            const uint64_t frameAt = touchTicks();
+            // Only the ten 6-byte contact slots are checked: the packet's trailing bytes can stay non-FF
+            // on an empty frame (the same byte range the coordinate parser reads).
+            bool blank = true;
+            for (unsigned q = 0; q < 60; ++q) if (pkt[q] != 0xff) {blank = false; break;}
+            bool skipLift = false;
+            if (n > 0) {
+                native_touch_hold_diag[0] = native_touch_hold_diag[0] + 1;
+                pendingBlankLift = false;
+                if (prevCount == 0) contactStartAt = frameAt;
+                lastContactAt = frameAt;
+                uint64_t ns = 0;
+                absolutetime_to_nanoseconds(frameAt - contactStartAt, &ns);
+                const uint32_t heldMs = (uint32_t)(ns / 1000000);
+                if (heldMs > native_touch_hold_diag[9]) native_touch_hold_diag[9] = heldMs;
+            } else if (prevCount > 0) {
+                native_touch_hold_diag[1] = native_touch_hold_diag[1] + 1;
+                if (releases) native_touch_hold_diag[2] = native_touch_hold_diag[2] + 1;
+                else native_touch_hold_diag[3] = native_touch_hold_diag[3] + 1;
+                uint64_t ns = 0;
+                absolutetime_to_nanoseconds(frameAt - lastContactAt, &ns);
+                native_touch_hold_diag[5] = (uint32_t)(ns / 1000000);
+                native_touch_hold_diag[6] = prevCount;
+                native_touch_hold_diag[7] = ((uint32_t)pkt[0] << 24) | ((uint32_t)pkt[1] << 16) | ((uint32_t)pkt[2] << 8) | pkt[3];
+                native_touch_hold_diag[8] = ((uint32_t)pkt[4] << 24) | ((uint32_t)pkt[5] << 16) | ((uint32_t)pkt[6] << 8) | pkt[7];
+                // The controller occasionally returns one all-0xFF frame in the middle of a held contact.
+                // Keep the contact through one such frame; a second empty frame (or a non-blank release) lifts it.
+                if (blank && !pendingBlankLift) {
+                    native_touch_hold_diag[4] = native_touch_hold_diag[4] + 1;
+                    pendingBlankLift = true;
+                    skipLift = true;
+                } else {
+                    pendingBlankLift = false;
+                    absolutetime_to_nanoseconds(frameAt - contactStartAt, &ns);
+                    const uint32_t heldMs = (uint32_t)(ns / 1000000);
+                    if (heldMs > native_touch_hold_diag[9]) native_touch_hold_diag[9] = heldMs;
+                }
+            } else {
+                pendingBlankLift = false;
+            }
+            if ((n > 0 || prevCount > 0) && !gScriptedDown && !skipLift) {
                 native_touch_contacts = n;
                 if (n > 0) {native_touch_last_x = out[0].x; native_touch_last_y = out[0].y;}
                 publish(n, out);

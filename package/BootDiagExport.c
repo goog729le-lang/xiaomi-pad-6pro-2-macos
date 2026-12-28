@@ -572,6 +572,7 @@ extern volatile uint32_t native_touch_frames __attribute__((weak_import));
 extern volatile int native_touch_error __attribute__((weak_import));
 extern volatile uint32_t native_touch_irq_stats[4] __attribute__((weak_import));
 extern volatile uint32_t native_touch_wake_diag[6] __attribute__((weak_import));
+extern volatile uint32_t native_touch_hold_diag[12] __attribute__((weak_import));
 
 static int unixnu_require_root(const struct sysctl_req *req) {
   if (!req->newptr) return 0;
@@ -1496,7 +1497,7 @@ static int unixnu_disp_diag SYSCTL_HANDLER_ARGS {
   }
   if (&native_touch_stage_done) {
     static const char f_touch[] BL_DC_STR =
-      "[touch] st=%u fr=%u err=%d irq=%u/%u/%u wake=%u/%u/%u/%u rc=%d fw=0x%x\n";
+      "[touch] st=%u fr=%u err=%d irq=%u/%u/%u wake=%u/%u/%u/%u rc=%d fw=0x%x hold=%u/%u/%u/%u/%u/%u/%u/%u/%u/%u\n";
     const uint32_t i0 = &native_touch_irq_stats ? native_touch_irq_stats[0] : 0u;
     const uint32_t i1 = &native_touch_irq_stats ? native_touch_irq_stats[1] : 0u;
     const uint32_t i2 = &native_touch_irq_stats ? native_touch_irq_stats[2] : 0u;
@@ -1506,8 +1507,11 @@ static int unixnu_disp_diag SYSCTL_HANDLER_ARGS {
     const uint32_t w3 = &native_touch_wake_diag ? native_touch_wake_diag[3] : 0u;
     const int32_t w4 = &native_touch_wake_diag ? (int32_t)native_touch_wake_diag[4] : 0;
     const uint32_t w5 = &native_touch_wake_diag ? native_touch_wake_diag[5] : 0u;
+    uint32_t h[10] = {};
+    if (&native_touch_hold_diag) for (unsigned k = 0; k < 10; ++k) h[k] = native_touch_hold_diag[k];
     DD_PUT(f_touch, native_touch_stage_done, &native_touch_frames ? native_touch_frames : 0u,
-           &native_touch_error ? native_touch_error : 0, i0, i1, i2, w0, w1, w2, w3, w4, w5);
+           &native_touch_error ? native_touch_error : 0, i0, i1, i2, w0, w1, w2, w3, w4, w5,
+           h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9]);
   }
 #pragma clang diagnostic pop
   text[len] = 0;
