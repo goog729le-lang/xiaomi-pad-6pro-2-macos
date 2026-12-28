@@ -132,7 +132,11 @@ vectors:
 	.balign	16
 	.globl	touch_firmware, touch_firmware_end
 touch_firmware:
+#ifdef LIUQIN_TOUCH_FW_TM
+	.incbin	"novatek_nt36532_m81_fw_tm.bin"
+#else
 	.incbin	"novatek_nt36532_m81_fw_csot.bin"
+#endif
 touch_firmware_end:
 
 	.section .data, "aw"

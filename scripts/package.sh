@@ -16,7 +16,7 @@ Options:
   --page-size <16k|4k>    CPU page size (default: 16k = 16 KiB CPU + 4 KiB GPU hybrid).
   --gpu-backend <m2v|native>
                           Metal GPU backend (default/qualified for liuqin: m2v metal2vulkan/Turnip).
-  --ram <12gb>            UEFI RAM memory-map target (this tree carries the 12 GB static board map).
+  --ram <12gb|8gb>        Hardware variant: default 12 GB + 256 GB CSOT; 8gb selects the 8 GB + 128 GB Tianma map (or LIUQIN_RAM_GB).
   --uefi <path>           Path to uefi-sheng checkout (forwarded to unixnu).
   --init-data             Create a new installation Data seed if none exists (forwarded).
   --dry-run               Print resolved paths, defconfig and command without building.
@@ -32,7 +32,7 @@ OS_RAW=""
 UNIXNU_ARG="${UNIXNU_ROOT:-}"
 PAGE_SIZE_RAW=""
 GPU_BACKEND="${UNIXNU_GPU_BACKEND:-m2v}"
-RAM_RAW="12gb"
+RAM_RAW="${LIUQIN_RAM_GB:-12}"
 UEFI_ARG="${UNIXNU_UEFI:-}"
 INIT_DATA=0
 DRY_RUN=0
@@ -64,7 +64,7 @@ while [ $# -gt 0 ]; do
     --gpu-backend=*)
       GPU_BACKEND="${1#*=}"; shift ;;
     --ram)
-      [ $# -ge 2 ] || { echo "error: --ram requires 12gb" >&2; exit 2; }
+      [ $# -ge 2 ] || { echo "error: --ram requires 12gb or 8gb" >&2; exit 2; }
       RAM_RAW="$2"; shift 2 ;;
     --ram=*)
       RAM_RAW="${1#*=}"; shift ;;
@@ -116,8 +116,9 @@ esac
 
 case "$RAM_RAW" in
   12|12gb|12GB) RAM_LABEL="12gb" ;;
+  8|8gb|8GB) RAM_LABEL="8gb" ;;
   *)
-    echo "error: this tree has a 12 GB UEFI memory map; unsupported --ram '$RAM_RAW'" >&2
+    echo "error: unsupported --ram '$RAM_RAW' (expected 12gb or 8gb)" >&2
     exit 2 ;;
 esac
 
@@ -147,8 +148,13 @@ esac
 export UNIXNU_PAGE_SIZE="$PAGE_SIZE_BYTES"
 export UNIXNU_GPU_BACKEND="$GPU_BACKEND"
 export UNIXNU_UNIQUE_CHIP_ID="${UNIXNU_UNIQUE_CHIP_ID:-00000001}"
-export LIUQIN_RAM_GB=12
+export LIUQIN_RAM_GB="${RAM_LABEL%gb}"
 export UNIXNU_ROOT="$ROOT"
+BUILD_DEVICE="$DEVICE"
+if [ "$LIUQIN_RAM_GB" = 8 ]; then
+  BUILD_DEVICE=$(python3 "$DEVICE/scripts/liuqin_variant.py" --ram 8 --prepare "$DEVICE/build/liuqin-device-8gb")
+fi
+export UNIXNU_DEVICE="$BUILD_DEVICE"
 # Apple's original kernel cache for the prelink step: the copy that the release step extracts from the IPSW.
 export UNIXNU_KERNELCACHE="${UNIXNU_KERNELCACHE:-$ROOT/out/ipsw/${OS_PROFILE##*-}/kernelcache.decompressed}"
 
@@ -206,13 +212,14 @@ if [ "$DRY_RUN" = 0 ]; then
   done
 fi
 
-RELEASE_ARGS=(release -D "$DEVICE" --os "$OS_ARG" --gpu-backend "$GPU_BACKEND")
+RELEASE_ARGS=(release -D "$BUILD_DEVICE" --os "$OS_ARG" --gpu-backend "$GPU_BACKEND")
 [ -n "$UEFI_ARG" ] && RELEASE_ARGS+=(--uefi "$UEFI_ARG")
 [ "$INIT_DATA" = 1 ] && RELEASE_ARGS+=(--init-data)
 [ ${#EXTRA_ARGS[@]} -gt 0 ] && RELEASE_ARGS+=("${EXTRA_ARGS[@]}")
 
 if [ "$DRY_RUN" = 1 ]; then
-  echo "device:        $DEVICE"
+  echo "device:        $BUILD_DEVICE"
+  echo "source:        $DEVICE"
   echo "unixnu:        $ROOT"
   echo "os:            $OS_ARG ($OS_PROFILE)"
   echo "page_size:     $PAGE_SIZE_LABEL ($PAGE_SIZE_BYTES bytes)"
@@ -224,13 +231,13 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 # Prepare the Data seed and signed root windows even when invoked directly.
-if [ -f "$DEVICE/scripts/prepare-macos-install.py" ]; then
-  python3 "$DEVICE/scripts/prepare-macos-install.py" --page-size "$PAGE_SIZE_LABEL"
+if [ -f "$BUILD_DEVICE/scripts/prepare-macos-install.py" ]; then
+  python3 "$BUILD_DEVICE/scripts/prepare-macos-install.py" --page-size "$PAGE_SIZE_LABEL"
 fi
 
 run_unixnu() {
   if [ -n "$DEFCONFIG_OVERRIDE" ]; then
-    python3 - "$ROOT" "$DEVICE" "$DEFCONFIG_OVERRIDE" "$@" <<'PY'
+    python3 - "$ROOT" "$BUILD_DEVICE" "$DEFCONFIG_OVERRIDE" "$@" <<'PY'
 import sys
 from pathlib import Path
 

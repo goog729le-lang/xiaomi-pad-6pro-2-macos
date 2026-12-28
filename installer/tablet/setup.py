@@ -402,7 +402,7 @@ class Installer:
 
     def ready(self, android=True):
         tablet = self.tablet
-        need(tablet.memory > 10 * GIB, 'only the 12 GB model is supported')
+        need(tablet.memory >= 6 * GIB, 'only the 8 GB and 12 GB models are supported')
         apple.ready()
         payload.ready()
         if self.pack:

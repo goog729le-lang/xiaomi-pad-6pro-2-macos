@@ -10,9 +10,20 @@ import subprocess
 import sys
 import tomllib
 
-DEVICE = Path(__file__).resolve().parents[1]
-ROOT = Path(os.environ.get('UNIXNU_ROOT') or
-            (DEVICE / tomllib.loads((DEVICE / 'board.toml').read_text())['package']['unixnu'])).resolve()
+DEVICE = Path(os.environ.get('UNIXNU_DEVICE') or Path(__file__).resolve().parents[1]).resolve()
+
+
+def _root():
+    if os.environ.get('UNIXNU_ROOT'):
+        return Path(os.environ['UNIXNU_ROOT']).resolve()
+    for parent in (DEVICE.parent, *DEVICE.parents):
+        sibling = parent / 'UniXNU'
+        if (sibling / 'unixnu').is_file():
+            return sibling.resolve()
+    return (DEVICE / tomllib.loads((DEVICE / 'board.toml').read_text())['package']['unixnu']).resolve()
+
+
+ROOT = _root()
 sys.path.insert(0, str(ROOT / 'scripts'))
 from unixnu.cli import parser as cli_parser, prepare, cmd_defconfig
 from unixnu import config as cfg

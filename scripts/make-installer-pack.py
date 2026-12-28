@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import plistlib
 import shutil
 import struct
@@ -24,6 +25,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO / 'installer/tablet'), str(REPO / 'scripts')]
+import liuqin_variant  # noqa: E402
 import payload  # noqa: E402
 import start_image  # noqa: E402
 
@@ -79,7 +81,7 @@ def main():
     parser.add_argument('--version', required=True)
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
-    board = tomllib.loads((REPO / 'board.toml').read_text())
+    board = liuqin_variant.board_for(REPO, os.environ.get('LIUQIN_RAM_GB', '12'))
     # The IPSW as the build's record names it.
     root = json.loads((args.build / 'userdata/userdata-root.json').read_text())
     url = args.ipsw

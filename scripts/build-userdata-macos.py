@@ -1,15 +1,26 @@
 #!/usr/bin/env python3
 """Build the liuqin userdata SHNGROOT image with the generated VerifiedRoot hash-table objects."""
 import argparse
+import os
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
-DEVICE = Path(__file__).resolve().parents[1]
-SIBLING = DEVICE.parent / 'UniXNU'
-ROOT = SIBLING.resolve() if SIBLING.is_dir() else Path(
-    (DEVICE / tomllib.loads((DEVICE / 'board.toml').read_text())['package']['unixnu']).resolve())
+DEVICE = Path(os.environ.get('UNIXNU_DEVICE') or Path(__file__).resolve().parents[1]).resolve()
+
+
+def _root():
+    if os.environ.get('UNIXNU_ROOT'):
+        return Path(os.environ['UNIXNU_ROOT']).resolve()
+    for parent in (DEVICE.parent, *DEVICE.parents):
+        sibling = parent / 'UniXNU'
+        if (sibling / 'unixnu').is_file():
+            return sibling.resolve()
+    return (DEVICE / tomllib.loads((DEVICE / 'board.toml').read_text())['package']['unixnu']).resolve()
+
+
+ROOT = _root()
 sys.path.insert(0, str(ROOT / 'scripts'))
 from unixnu import cli, config as cfg
 from unixnu.cli import parser as cli_parser, cmd_defconfig

@@ -78,6 +78,17 @@ tools/env/bin/python3 source/scripts/liuqin-usb-log.py --output start.log --seco
 
 本仓库是 [UniXNU](https://github.com/UniXNU/UniXNU) 的一个设备仓库（Format 2），从 [Dimerry/UniXNU-liuqin](https://github.com/Dimerry/UniXNU-liuqin) `9b65699` 开始，改成了 12 GB + 256 GB、华星屏的机型。系统是 macOS 27.3 测试版（`26C5035r`，arm64e）。各项功能的状态在[首页](../README.md#支持状态)，逐次启动的记录在 [reports/ram-starts.md](../reports/ram-starts.md)，每一部分的依据和限制在 `porting.toml`。
 
+默认配置保持 12 GB + 256 GB、华星屏不变。8 GB + 128 GB、天马屏的机器可在构建时选择，不需要改动默认文件：
+
+```sh
+LIUQIN_RAM_GB=8 scripts/build-mac.sh boot 名字
+LIUQIN_RAM_GB=8 scripts/build-mac.sh system
+LIUQIN_RAM_GB=8 scripts/build-mac.sh pack 0.1.5
+LIUQIN_RAM_GB=8 python3 scripts/build-installer.py --pack pack/0.1.5 --edk2 UniXNU/out/feeds/mu_basecore-8f10084c installer.img
+```
+
+直接在 `scripts/package.sh` 中传 `--ram 8gb` 也可以。该选项在 `build/liuqin-device-8gb` 生成一个临时设备树，合并 `variants/8gb.toml`（`touch-fw=1`、128 GB `userdata`、`data_gib=80`、4 GiB owned window）和 `variants/8gb/MemoryMapLib.c`；开机选择页编译时嵌入天马屏触摸固件。对应的检查用同一个环境变量，例如 `LIUQIN_RAM_GB=8 python3 scripts/check-start-touch.py`、`LIUQIN_RAM_GB=8 python3 scripts/check-low-memory.py`。
+
 主要的值在 `board.toml`：
 
 | 项目 | 值 | 来源 |

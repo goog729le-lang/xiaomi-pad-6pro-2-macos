@@ -12,6 +12,7 @@
 #   scripts/build-mac.sh pack VERSION          pack/VERSION, what scripts/build-installer.py puts into installer.img; after the step system;
 #                                              the first time it asks for this Mac's password
 #
+# Set LIUQIN_RAM_GB=8 for the 8 GB + 128 GB Tianma tablet (default: the 12 GB + 256 GB CSOT tablet).
 # Everything goes into the folder that holds this checkout. Nothing here touches the tablet, and nothing outside that folder is
 # written, except disk images in the system's temporary folder. What it makes holds Apple's files and your account: keep it to yourself.
 set -euo pipefail
@@ -27,8 +28,25 @@ export RUSTUP_HOME="$T/rustup" CARGO_HOME="$T/cargo" UNIXNU_UEFI="$PROJ/uefi-she
 export PATH="$T/bin:$T/env/bin:$T/cargo/bin:$T/mtools/bin:$T/platform-tools:/usr/bin:/bin:/usr/sbin:/sbin"
 export PYTHONDONTWRITEBYTECODE=1 PIP_CACHE_DIR="$T/pip-cache" PIP_DISABLE_PIP_VERSION_CHECK=1 XDG_CACHE_HOME="$T/cache"
 export UNIXNU_KERNELCACHE="$PROJ/UniXNU/out/ipsw/26C5035r/kernelcache.decompressed"
+export UNIXNU_ROOT="$PROJ/UniXNU"
 
 die() { echo "error: $*" >&2; exit 1; }
+
+ram_gb() {
+  case "${LIUQIN_RAM_GB:-12}" in
+    12|12gb|12GB) echo 12 ;;
+    8|8gb|8GB) echo 8 ;;
+    *) die "unsupported LIUQIN_RAM_GB '${LIUQIN_RAM_GB:-}': expected 12 or 8" ;;
+  esac
+}
+
+variant_device() {
+  if [ "$(ram_gb)" = 8 ]; then
+    "$T/env/bin/python3" "$DEVICE/scripts/liuqin_variant.py" --ram 8 --prepare "$DEVICE/build/liuqin-device-8gb"
+  else
+    echo "$DEVICE"
+  fi
+}
 
 tools() {
   [ "$(uname -m)" = arm64 ] || die "a Mac with Apple silicon is needed"
@@ -151,8 +169,10 @@ TEXT
   else
     echo "平板的账户和密码都是 admin，装好以后请改掉（docs/INSTALL.md“账户和密码”）。下面要输的是这台 Mac 的管理员密码。"
   fi
+  local gib
+  gib=$("$T/env/bin/python3" "$DEVICE/scripts/liuqin_variant.py" --ram "$(ram_gb)" --data-gib)
   sudo /usr/bin/env PYTHONDONTWRITEBYTECODE=1 "$T/env/bin/python3" "$PROJ/UniXNU/scripts/make-macos-data-seed.py" "$image" "$SEED" \
-    --gib 200 --volume-uuid "$uuid" --skip-setup "${who[@]}" --auto-login
+    --gib "$gib" --volume-uuid "$uuid" --skip-setup "${who[@]}" --auto-login
   chmod 600 "$SEED"; echo "account ready: $SEED"
 }
 
@@ -174,8 +194,8 @@ package() {   # data seed, device number, kernel arguments
   # A build that stopped in the firmware leaves uefi-sheng's patches in this generated checkout, and the next one refuses them.
   for arg in "$PROJ"/UniXNU/out/feeds/mu_basecore-*; do [ ! -e "$arg/.git" ] || git -C "$arg" checkout -q -- .; done
   before=$(shasum -a 256 "$WORK/boot/boot.img" 2> /dev/null | cut -c1-64 || true)
-  export UNIXNU_IPSW_JOBS=8 JOBS=8 UNIXNU_DATA_RAMDISK="$seed" UNIXNU_UNIQUE_CHIP_ID="$number"
-  cd "$DEVICE"; nice -n 10 bash scripts/package.sh --os macos --page-size 16k --gpu-backend m2v --uefi "$PROJ/uefi-sheng" --data-ramdisk "$seed" "${args[@]}"
+  export UNIXNU_IPSW_JOBS=8 JOBS=8 UNIXNU_DATA_RAMDISK="$seed" UNIXNU_UNIQUE_CHIP_ID="$number" LIUQIN_RAM_GB="$(ram_gb)"
+  cd "$DEVICE"; nice -n 10 bash scripts/package.sh --ram "${LIUQIN_RAM_GB}gb" --os macos --page-size 16k --gpu-backend m2v --uefi "$PROJ/uefi-sheng" --data-ramdisk "$seed" "${args[@]}"
   after=$(shasum -a 256 "$WORK/boot/boot.img" | cut -c1-64)
   [ "$before" != "$after" ] || die "boot.img did not change"
 }
@@ -198,8 +218,10 @@ pack() {   # with an account of nobody's (admin, admin) and a placeholder for th
   [ -f "$image" ] || die "run the step images first"
   [ -f "$WORK/userdata/userdata-root.json" ] || die "run the step system first"
   mkdir -p "$P"
+  local gib
+  gib=$("$T/env/bin/python3" "$DEVICE/scripts/liuqin_variant.py" --ram "$(ram_gb)" --data-gib)
   [ -f "$P/blank.dbr" ] || sudo /usr/bin/env PYTHONDONTWRITEBYTECODE=1 "$T/env/bin/python3" "$PROJ/UniXNU/scripts/make-macos-data-seed.py" "$image" "$P/blank.dbr" \
-    --gib 200 --volume-uuid "$(volume_uuid)" --skip-setup
+    --gib "$gib" --volume-uuid "$(volume_uuid)" --skip-setup
   [ -f "$P/seed/sizes.json" ] || python3 "$DEVICE/scripts/make-installer-seed.py" "$PROJ/UniXNU" "$image" "$P/blank.dbr" "$P/seed" --from 24 --to 480
   export LIUQIN_VERSION="$version"
   package "$P/seed/seed.dbr" 0000000000000002
@@ -209,7 +231,8 @@ pack() {   # with an account of nobody's (admin, admin) and a placeholder for th
 }
 
 system() {
-  export UNIXNU_DEVICE="$DEVICE"; umask 077
+  export LIUQIN_RAM_GB="$(ram_gb)"
+  export UNIXNU_DEVICE="$(variant_device)"; umask 077
   cd "$DEVICE"; python3 scripts/build-userdata-macos.py --page-size 16k
   mkdir -p "$OUT"; chmod 700 "$OUT"
   python3 "$PROJ/UniXNU/scripts/make-android-sparse.py" "$WORK/userdata/userdata-root.img" "$OUT/userdata-root.simg"

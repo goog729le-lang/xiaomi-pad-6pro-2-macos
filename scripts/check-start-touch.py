@@ -3,12 +3,16 @@
 """Host check of the start menu's touch screen (StartTouch.h) with a model of the controller behind the four pins: the real firmware file
 arrives in it bit by bit, fingers are found where they are, and a key ends the loading at once. It needs cc."""
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MENU = ROOT / 'firmware/StartStage'
-FIRMWARE = ROOT / 'firmware/novatek/novatek_nt36532_m81_fw_csot.bin'
+sys.path.insert(0, str(ROOT / 'scripts'))
+import liuqin_variant  # noqa: E402
+FIRMWARE = (ROOT / 'firmware/novatek' /
+            ('novatek_nt36532_m81_fw_tm.bin' if liuqin_variant.ram() == '8' else 'novatek_nt36532_m81_fw_csot.bin'))
 
 TEST = r"""
 #include <assert.h>

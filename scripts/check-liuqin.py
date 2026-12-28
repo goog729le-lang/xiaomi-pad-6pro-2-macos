@@ -94,18 +94,30 @@ def main():
     stack = re.search(r'PcdCPUCoresStackBase\|(0x[0-9a-fA-F]+)', dsc)
     if not stack or not any(n == 'UEFI Stack' and a == int(stack.group(1), 16) for n, a, _, _ in rows):
         errors.append('stack configuration does not match memory descriptor')
-    if not any(n == 'DRAM High Main' and a == 0x8E8000000 for n, a, s, _ in rows):
-        errors.append('12 GB high DRAM map descriptor missing')
-    if any(a + s > 0xA80000000 for _, a, s, _ in rows):
-        errors.append('memory descriptor exceeds the 12 GB high DRAM end 0xA80000000')
+    ram_gb = str(BOARD.get('firmware', {}).get('defines', {}).get('LIUQIN_RAM_GB', '12'))
+    layouts = {
+        '12': dict(high_end=0xA80000000, high_main=0x8E8000000, userdata=241556238336,
+                   touch_fw='touch-fw=0', panel='CSOT'),
+        '8': dict(high_end=0x980000000, high_main=0x840000000, userdata=113596411904,
+                  touch_fw='touch-fw=1', panel='Tianma'),
+    }
+    if ram_gb not in layouts:
+        errors.append(f'unsupported LIUQIN_RAM_GB value: {ram_gb}')
+        layout = layouts['12']
+    else:
+        layout = layouts[ram_gb]
+    if not any(n == 'DRAM High Main' and a == layout['high_main'] for n, a, s, _ in rows):
+        errors.append(f"{ram_gb} GB high DRAM map descriptor missing")
+    if any(a + s > layout['high_end'] for _, a, s, _ in rows):
+        errors.append(f"memory descriptor exceeds the {ram_gb} GB high DRAM end {layout['high_end']:#x}")
 
     userdata = BOARD['userdata']
     capacity = (userdata['last_lba'] - userdata['first_lba'] + 1) * userdata.get('lba_bytes', 4096)
-    if capacity != 241556238336:
-        errors.append(f'12 GB + 256 GB userdata capacity changed: {capacity}')
+    if capacity != layout['userdata']:
+        errors.append(f"{ram_gb} GB userdata capacity changed: {capacity}")
     payload = BOARD['payload']
-    if 'touch-fw=0' not in payload.get('kernel_args', []):
-        errors.append('CSOT touch-fw=0 kernel argument missing')
+    if layout['touch_fw'] not in payload.get('kernel_args', []):
+        errors.append(f"{layout['panel']} touch {layout['touch_fw']} kernel argument missing")
     for name, digest in (
         ('novatek_nt36532_m81_fw_tm.bin', '3d9737da5e0fc3ea64e340c495067d4d6dcbd5ca2a2351fe955ec88fab35da1e'),
         ('novatek_nt36532_m81_fw_csot.bin', '2582cf81d6eeb69b57cb8b18b2afe683e9cd7e20ed0be390e14ed75302b0c584'),
