@@ -154,6 +154,7 @@ lck_grp_t *gGrp;
 lck_mtx_t *gLock;
 bool gPower = true;
 bool gLinkSuppressed;   // hide the old station snapshot while an explicit disconnect drains
+bool gSleepRadioOff;    // the radio is off for system sleep; keep the daemon's power state on and report link down at wake
 bool gKeepJoin;         // wifi-aj=2: the unattended test join owns the association; the wireless daemon's disconnects are not carried out
 bool gKeyed;   // the last join used a passphrase
 uint32_t gRxFrames, gRxErrors; int gRxLastError;
@@ -281,7 +282,7 @@ void on_scan_done() { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); gScanC
 thread_call_t gCachedScan;
 void cached_scan_done(thread_call_param_t, thread_call_param_t) { on_scan_done(); }
 void on_connect_done(int result) {
-  if (!gPower || gLinkSuppressed) {
+  if (!gPower || gLinkSuppressed || gSleepRadioOff) {
     log(6, "wifi-net: ignore join completion after explicit disconnect: %d", result);
     return;
   }
@@ -305,11 +306,12 @@ void on_connect_done(int result) {
 }
 void on_link_lost(int reason) {
   log(6, "wifi-net: link lost: reason %d", reason);
+  if (gSleepRadioOff) { log(6, "wifi-net: link lost during sleep, reported at wake"); return; }
   gAssocResult = kAssocFailed;
   post_link_down(true, reason);
 }
 void on_link_update(const nw_wifi_status *status) {
-  if (!gPower || gLinkSuppressed || status->state != NW_STA_UP) return;
+  if (!gPower || gLinkSuppressed || gSleepRadioOff || status->state != NW_STA_UP) return;
 #if SHENG_WIFI_ETHERNET
   if (status->tx_rate_100kbps) sheng_ethernet_wifi_speed(static_cast<uint64_t>(status->tx_rate_100kbps) * 100000ULL);
 #endif
@@ -859,7 +861,7 @@ int apple80211(bool set, apple80211req &rq) {
     }
   }
   switch (type) {
-  case kPower: w[0] = 1; w[1] = 1; w[2] = gPower && st.state != NW_STA_OFF ? 1 : 0; return copy_out(rq, w, 24);
+  case kPower: w[0] = 1; w[1] = 1; w[2] = gPower ? 1 : 0; return copy_out(rq, w, 24);   // gPower, never the sleep-time radio state
   case kState: return answer_value(rq, static_cast<uint32_t>(gPower ? map_state(st.state) : 0));
   case kOpMode: return answer_value(rq, 1);   // station
   case kAuthType: w[0] = 1; w[1] = 1; w[2] = gKeyed ? 0x10 : 0; w[3] = 0; return copy_out(rq, w, 16);   // {version, lower: open system, upper: WPA2 personal, extension}
@@ -989,8 +991,10 @@ static inline bool wifiM3Available() { return &nw_wifi_m3_request != nullptr && 
 
 // Wi-Fi across platform sleep (kern.unixnu_wifi_sleep_off; 0: leave it on; liuqin's default is 1, as its chip's firmware stopped
 // in start 13 when the tablet slept with the network joined, and Wi-Fi did not come back):
-//   1: turn radio off on will-sleep (explicit link down to BSD/Apple80211, then nw_wifi_power(0)) and back on at wake,
-//      leaving gPower untouched so the wireless daemon rejoins automatically after wake.
+//   1: turn radio off on will-sleep (nw_wifi_power(0)) and back on at wake, leaving gPower untouched and keeping the
+//      Apple80211 power answer on. The link down is reported at wake, once the radio is on: a link down while the power
+//      answer is off makes airportd abort its auto-join with WiFiOff and start a 120 s retry throttle that swallows the
+//      user_wake auto-join after unlocking (observed 2026-12-28).
 //   2: after radio teardown drains, queue MHI M3 (WMI WoW handshake + ath12k_hif_suspend, no firmware reload) and leave
 //      back to M0 before radio on at wake.
 // sheng_wifi_sleep_stats: [0] off, [1] on, [2] already_off, [3] now_off, [4] m3_entered, [5] last_m3_state.
@@ -998,7 +1002,6 @@ extern "C" {
 volatile uint32_t sheng_wifi_sleep_off_enabled = 1;
 volatile uint32_t sheng_wifi_sleep_stats[6];
 }
-static bool gSleepRadioOff;
 static bool gSleepM3;
 extern "C" void sheng_wifi_sleep_radio(int sleeping) {
   if (sleeping) {
@@ -1006,11 +1009,14 @@ extern "C" void sheng_wifi_sleep_radio(int sleeping) {
     if (!level || gSleepRadioOff) return;
     if (!gPower) { sheng_wifi_sleep_stats[2] = sheng_wifi_sleep_stats[2] + 1; return; }
     log(6, "wifi-net: radio off for sleep");
-    disconnect_user();
+    gSleepRadioOff = true;
+    gUserJoin = true;
+    gAssocResult = kAssocFailed;
+    __atomic_store_n(&gJoinPending, false, __ATOMIC_RELEASE);
+    gLinkSuppressed = false;
     nw_wifi_power(0);
     if (sheng_wifi_awdl_radio_power) sheng_wifi_awdl_radio_power(0);
     sheng_wifi_wake();
-    gSleepRadioOff = true;
     gSleepM3 = false;
     sheng_wifi_sleep_stats[0] = sheng_wifi_sleep_stats[0] + 1;
     sheng_wifi_sleep_stats[3] = 1;
@@ -1048,6 +1054,9 @@ extern "C" void sheng_wifi_sleep_radio(int sleeping) {
   nw_wifi_power(1);
   if (sheng_wifi_awdl_radio_power) sheng_wifi_awdl_radio_power(1);
   sheng_wifi_wake();
+  // The radio was off while the system slept, so the old association is gone; tell BSD and Apple80211 now that the
+  // interface reports power on, and let the full-wake event's auto-join find the saved network.
+  post_link_down(false, 0);
   sheng_wifi_sleep_stats[1] = sheng_wifi_sleep_stats[1] + 1;
 }
 #if !SHENG_WIFI_ETHERNET
