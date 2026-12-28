@@ -11,10 +11,10 @@ on:
         type: string
         default: "0.1.8"
       macos_runner:
-        description: "macOS runner (Apple Silicon required by build-mac.sh tools)"
+        description: "macOS runner (supports macos-26-intel, macos-26, macos-15)"
         type: choice
-        options: ["macos-26", "macos-15"]
-        default: "macos-26"
+        options: ["macos-26-intel", "macos-26", "macos-15", "macos-15-intel"]
+        default: "macos-26-intel"
       changes:
         description: "Release summary written into installer.json"
         type: string
@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: installer-8g-${{ github.ref }}
+  group: installer-8g-${{ github.ref }}-${{ inputs.macos_runner || 'macos-26-intel' }}
   cancel-in-progress: false
 
 env:
@@ -35,7 +35,7 @@ env:
 
 jobs:
   build-pack:
-    runs-on: ${{ inputs.macos_runner || 'macos-26' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-26-intel' }}
     timeout-minutes: 360
     steps:
       - name: Check disk and select Xcode

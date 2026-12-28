@@ -49,13 +49,19 @@ variant_device() {
 }
 
 tools() {
-  [ "$(uname -m)" = arm64 ] || die "a Mac with Apple silicon is needed"
+  local host_arch mm_arch rust_arch ipsw_arch
+  host_arch="$(uname -m)"
+  case "$host_arch" in
+    arm64)  mm_arch="osx-arm64"; rust_arch="aarch64-apple-darwin"; ipsw_arch="arm64" ;;
+    x86_64) mm_arch="osx-64";    rust_arch="x86_64-apple-darwin";  ipsw_arch="x86_64" ;;
+    *) die "unsupported macOS architecture: $host_arch" ;;
+  esac
   [ -d "$DEVELOPER_DIR/Platforms/iPhoneOS.platform" ] || die "Xcode itself is needed, not only the command line tools; set DEVELOPER_DIR if it is not selected"
   local D="$T/downloads" jobs=() failed=0 v n name
   mkdir -p "$T/bin" "$D"; cd "$D"
   export MAMBA_ROOT_PREFIX="$T/mamba" CONDA_PKGS_DIRS="$T/mamba/pkgs"
   ( if [ ! -x "$T/bin/micromamba" ]; then
-      curl -fsSL --retry 3 https://micro.mamba.pm/api/micromamba/osx-arm64/latest -o mm.tar.bz2
+      curl -fsSL --retry 3 "https://micro.mamba.pm/api/micromamba/${mm_arch}/latest" -o mm.tar.bz2
       tar -xjf mm.tar.bz2 -C "$T" bin/micromamba
     fi
     create() { "$T/bin/micromamba" create -y -q --no-rc --no-env -p "$1" -c conda-forge --override-channels "${@:2}"; }
@@ -65,7 +71,7 @@ tools() {
     mkdir -p "$T/uefi-toolchain"; ln -sf "$T/uefi-llvm/bin/clang-23" "$T/uefi-toolchain/clang"
     for n in llvm-lib llvm-rc llvm-nm llvm-objcopy lld-link; do ln -sf "$T/uefi-llvm/bin/$n" "$T/uefi-toolchain/$n"; done ) & jobs+=($!)
   ( if [ ! -x "$T/cargo/bin/rustup" ]; then
-      v=https://static.rust-lang.org/rustup/dist/aarch64-apple-darwin/rustup-init
+      v="https://static.rust-lang.org/rustup/dist/${rust_arch}/rustup-init"
       curl -fsSL --retry 3 $v -o rustup-init; curl -fsSL $v.sha256 -o rustup-init.sha256
       [ "$(shasum -a 256 rustup-init | cut -d' ' -f1)" = "$(cut -d' ' -f1 rustup-init.sha256)" ]
       chmod +x rustup-init; ./rustup-init -y --no-modify-path --profile minimal --default-toolchain none
@@ -77,7 +83,7 @@ tools() {
     fi ) & jobs+=($!)
   ( if [ ! -x "$T/bin/ipsw" ]; then
       v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/blacktop/ipsw/releases/latest | sed 's#.*/v##')
-      name="ipsw_${v}_macOS_arm64.tar.gz"
+      name="ipsw_${v}_macOS_${ipsw_arch}.tar.gz"
       curl -fsSL --retry 3 "https://github.com/blacktop/ipsw/releases/download/v$v/$name" -o "$name"
       curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v$v/checksums.txt" -o ipsw-checksums.txt
       grep " $name\$" ipsw-checksums.txt | shasum -a 256 -c -
