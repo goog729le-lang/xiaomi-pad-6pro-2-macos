@@ -60,8 +60,9 @@ tools() {
   local D="$T/downloads" jobs=() failed=0 v n name
   mkdir -p "$T/bin" "$D"; cd "$D"
   export MAMBA_ROOT_PREFIX="$T/mamba" CONDA_PKGS_DIRS="$T/mamba/pkgs"
-  ( if [ ! -x "$T/bin/micromamba" ]; then
-      curl -fsSL --retry 3 "https://micro.mamba.pm/api/micromamba/${mm_arch}/latest" -o mm.tar.bz2
+  ( echo "tools: micromamba/conda start"
+    if [ ! -x "$T/bin/micromamba" ]; then
+      curl -fsSL --connect-timeout 20 --max-time 180 --retry 3 "https://micro.mamba.pm/api/micromamba/${mm_arch}/latest" -o mm.tar.bz2
       tar -xjf mm.tar.bz2 -C "$T" bin/micromamba
     fi
     create() { "$T/bin/micromamba" create -y -q --no-rc --no-env -p "$1" -c conda-forge --override-channels "${@:2}"; }
@@ -69,30 +70,41 @@ tools() {
       ninja pkgconf bison m4 "python=3.13"
     [ -x "$T/uefi-llvm/bin/clang-23" ] || create "$T/uefi-llvm" "clang-23=23.1.7" "lld=23.1.7" "llvm-tools=23.1.7"
     mkdir -p "$T/uefi-toolchain"; ln -sf "$T/uefi-llvm/bin/clang-23" "$T/uefi-toolchain/clang"
-    for n in llvm-lib llvm-rc llvm-nm llvm-objcopy lld-link; do ln -sf "$T/uefi-llvm/bin/$n" "$T/uefi-toolchain/$n"; done ) & jobs+=($!)
-  ( if [ ! -x "$T/cargo/bin/rustup" ]; then
+    for n in llvm-lib llvm-rc llvm-nm llvm-objcopy lld-link; do ln -sf "$T/uefi-llvm/bin/$n" "$T/uefi-toolchain/$n"; done
+    echo "tools: micromamba/conda done" ) & jobs+=($!)
+  ( echo "tools: rustup start"
+    if [ ! -x "$T/cargo/bin/rustup" ]; then
       v="https://static.rust-lang.org/rustup/dist/${rust_arch}/rustup-init"
-      curl -fsSL --retry 3 $v -o rustup-init; curl -fsSL $v.sha256 -o rustup-init.sha256
+      curl -fsSL --connect-timeout 20 --max-time 180 --retry 3 $v -o rustup-init; curl -fsSL --connect-timeout 20 --max-time 60 $v.sha256 -o rustup-init.sha256
       [ "$(shasum -a 256 rustup-init | cut -d' ' -f1)" = "$(cut -d' ' -f1 rustup-init.sha256)" ]
       chmod +x rustup-init; ./rustup-init -y --no-modify-path --profile minimal --default-toolchain none
     fi
-    "$T/cargo/bin/rustup" toolchain install 1.98.0 --profile minimal --component rust-src --no-self-update ) & jobs+=($!)
-  ( if [ ! -x "$T/mtools/bin/mcopy" ]; then
-      curl -fsSL --retry 3 https://ftp.gnu.org/gnu/mtools/mtools-4.0.49.tar.gz -o mtools.tar.gz; tar -xzf mtools.tar.gz; cd mtools-4.0.49
+    "$T/cargo/bin/rustup" toolchain install 1.98.0 --profile minimal --component rust-src --no-self-update
+    echo "tools: rustup done" ) & jobs+=($!)
+  ( echo "tools: mtools start"
+    if [ ! -x "$T/mtools/bin/mcopy" ]; then
+      curl -fsSL --connect-timeout 20 --max-time 120 --retry 2 https://ftp.gnu.org/gnu/mtools/mtools-4.0.49.tar.gz -o mtools.tar.gz \
+        || curl -fsSL --connect-timeout 20 --max-time 120 --retry 2 https://ftpmirror.gnu.org/gnu/mtools/mtools-4.0.49.tar.gz -o mtools.tar.gz
+      tar -xzf mtools.tar.gz; cd mtools-4.0.49
       ./configure --prefix="$T/mtools" --disable-floppyd > configure.log 2>&1; make -j4 > make.log 2>&1; make install > install.log 2>&1
-    fi ) & jobs+=($!)
-  ( if [ ! -x "$T/bin/ipsw" ]; then
-      v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/blacktop/ipsw/releases/latest | sed 's#.*/v##')
+    fi
+    echo "tools: mtools done" ) & jobs+=($!)
+  ( echo "tools: ipsw start"
+    if [ ! -x "$T/bin/ipsw" ]; then
+      v=$(curl -fsSLI --connect-timeout 20 --max-time 60 -o /dev/null -w '%{url_effective}' https://github.com/blacktop/ipsw/releases/latest | sed 's#.*/v##')
       name="ipsw_${v}_macOS_${ipsw_arch}.tar.gz"
-      curl -fsSL --retry 3 "https://github.com/blacktop/ipsw/releases/download/v$v/$name" -o "$name"
-      curl -fsSL "https://github.com/blacktop/ipsw/releases/download/v$v/checksums.txt" -o ipsw-checksums.txt
+      curl -fsSL --connect-timeout 20 --max-time 180 --retry 3 "https://github.com/blacktop/ipsw/releases/download/v$v/$name" -o "$name"
+      curl -fsSL --connect-timeout 20 --max-time 60 "https://github.com/blacktop/ipsw/releases/download/v$v/checksums.txt" -o ipsw-checksums.txt
       grep " $name\$" ipsw-checksums.txt | shasum -a 256 -c -
       tar -xzf "$name" -C "$T/bin" ipsw
-    fi ) & jobs+=($!)
-  ( if [ ! -x "$T/platform-tools/fastboot" ]; then
-      curl -fsSL --retry 3 https://dl.google.com/android/repository/platform-tools-latest-darwin.zip -o platform-tools.zip
+    fi
+    echo "tools: ipsw done" ) & jobs+=($!)
+  ( echo "tools: platform-tools start"
+    if [ ! -x "$T/platform-tools/fastboot" ]; then
+      curl -fsSL --connect-timeout 20 --max-time 180 --retry 3 https://dl.google.com/android/repository/platform-tools-latest-darwin.zip -o platform-tools.zip
       unzip -q platform-tools.zip -d "$T"
-    fi ) & jobs+=($!)
+    fi
+    echo "tools: platform-tools done" ) & jobs+=($!)
   for v in "${jobs[@]}"; do wait "$v" || failed=1; done
   # Some recipes ask Homebrew where LLVM is; it is in tools/env.
   printf '#!/bin/sh\n[ "$1" = --prefix ] && exec echo "%s"\necho "brew stand-in: unsupported: $*" >&2; exit 1\n' "$T/env" > "$T/bin/brew"

@@ -77,6 +77,7 @@ jobs:
           LIUQIN_RAM_GB=8 python3 scripts/check-start-touch.py
 
       - name: Step tools
+        timeout-minutes: 15
         working-directory: mipad/source
         run: |
           bash scripts/build-mac.sh tools
