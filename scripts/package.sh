@@ -267,6 +267,14 @@ PY
   fi
 }
 
+# Install the Mu-Silicium UEFI overlay and board DTB before unixnu validates paths.
+if [ -n "$UEFI_ARG" ] && [ -f "$BUILD_DEVICE/scripts/prepare-uefi-overlay.py" ]; then
+  UNIXNU_UEFI="$UEFI_ARG" UNIXNU_DEVICE="$BUILD_DEVICE" python3 "$BUILD_DEVICE/scripts/prepare-uefi-overlay.py"
+fi
+if [ -f "$BUILD_DEVICE/scripts/build-liuqin-dtb.py" ]; then
+  (cd "$ROOT" && UNIXNU_DEVICE="$BUILD_DEVICE" python3 "$BUILD_DEVICE/scripts/build-liuqin-dtb.py")
+fi
+
 run_unixnu "${RELEASE_ARGS[@]}"
 
 CONFIG_DIR_NAME="${DEFCONFIG_OVERRIDE%_defconfig}"
