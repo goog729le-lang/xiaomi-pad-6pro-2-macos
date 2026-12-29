@@ -100,9 +100,19 @@ jobs:
           export CLANGPDB_AARCH64_PREFIX="$RUNNER_TEMP/uefi-bin/"
           export PYTHON_COMMAND=python3
           export PYTHON3_ENABLE=TRUE
-          set +u
-          . "$EDK2/edksetup.sh" BaseTools
-          set -u
+          export PATH="$EDK2/BaseTools/BinWrappers/PosixLike:$RUNNER_TEMP/uefi-bin:$PATH"
+          export PYTHONPATH="$EDK2/BaseTools/Source/Python"
+          if [ -f "$EDK2/edksetup.sh" ]; then
+            set +u
+            . "$EDK2/edksetup.sh" BaseTools
+            set -u
+          else
+            cp -f "$EDK2/BaseTools/Conf/build_rule.template" "$CONF_PATH/build_rule.txt"
+            cp -f "$EDK2/BaseTools/Conf/tools_def.template" "$CONF_PATH/tools_def.txt"
+            cp -f "$EDK2/BaseTools/Conf/target.template" "$CONF_PATH/target.txt"
+          fi
+          # Verify CLANGPDB_BIN prefix works in tools_def.txt
+          ls -la "$CONF_PATH" "$EDK2/BaseTools/BinWrappers/PosixLike/build" || true
           build -p Platforms/Xiaomi/liuqinPkg/liuqin.dsc \
             -a AARCH64 -b DEBUG -t CLANGPDB -n "$(nproc)" \
             -D FD_BASE=0xa7100000 -D FD_SIZE=0x300000 -D FD_BLOCKS=768 \
