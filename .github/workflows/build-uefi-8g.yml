@@ -1,0 +1,123 @@
+name: Build liuqin 8GB UEFI FD (ram7g)
+
+on:
+  push:
+    branches:
+      - uefi-8g-ram7g
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-uefi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          path: mipad/source
+          persist-credentials: false
+
+      - name: Install EDK2 and Clang dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential python3 python3-pip nasm uuid-dev acpica-tools \
+            device-tree-compiler clang lld llvm gcc-aarch64-linux-gnu
+          clang --version
+          lld-link --version || true
+          mkdir -p "$RUNNER_TEMP/uefi-bin"
+          for tool in clang lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy llvm-ar; do
+            p=$(command -v "$tool" || true)
+            if [ -n "$p" ]; then ln -sf "$p" "$RUNNER_TEMP/uefi-bin/$tool"; fi
+          done
+          ls -la "$RUNNER_TEMP/uefi-bin"
+
+      - name: Host 8GB variant checks
+        working-directory: mipad/source
+        run: |
+          LIUQIN_RAM_GB=8 python3 scripts/check-low-memory.py
+          LIUQIN_RAM_GB=8 python3 scripts/check-start-touch.py
+
+      - name: Checkout pinned UniXNU and uefi-sheng
+        working-directory: mipad
+        run: |
+          CORE_REV=733ec93c4b6e41e9b08eef71c7062a9f4758418f
+          UEFI_REV=f8cd5789f33614fabee0901fbb512b050efbaa58
+          git init -q UniXNU
+          git -C UniXNU remote add origin https://github.com/UniXNU/UniXNU
+          git -C UniXNU fetch -q --depth 1 origin "$CORE_REV"
+          git -C UniXNU checkout -q FETCH_HEAD
+          git -C UniXNU submodule update --init --depth 1 -- drivers/DarwinBoot
+          for p in source/patches/unixnu/0001-*.patch; do
+            git -C UniXNU apply "$PWD/$p"
+          done
+          for p in source/patches/darwinboot/*.patch; do
+            git -C UniXNU/drivers/DarwinBoot apply "$PWD/$p"
+          done
+
+          git init -q uefi-sheng
+          git -C uefi-sheng remote add origin https://github.com/UniXNU/uefi-sheng
+          git -C uefi-sheng fetch -q --depth 1 origin "$UEFI_REV"
+          git -C uefi-sheng checkout -q FETCH_HEAD
+          git -C uefi-sheng submodule update --init --depth 1 -- \
+            Common/Mu Common/Mu_OEM_Sample Mu_Basecore Silicium-ACPI \
+            Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          git -C uefi-sheng/Mu_Basecore submodule update --init --depth 1 -- \
+            MdePkg/Library/BaseFdtLib/libfdt \
+            MdePkg/Library/MipiSysTLib/mipisyst \
+            BaseTools/Source/C/BrotliCompress/brotli \
+            MdeModulePkg/Library/BrotliCustomDecompressLib/brotli \
+            SecurityPkg/DeviceSecurity/SpdmLib/libspdm
+          git -C uefi-sheng/Mu_Basecore apply "$PWD/uefi-sheng/Resources/MuPatches/Gic-Spurious.patch"
+
+      - name: Prepare overlay, DTB, and verify check-liuqin.py
+        working-directory: mipad
+        run: |
+          export UNIXNU_UEFI="$PWD/uefi-sheng"
+          export UNIXNU_DEVICE="$(python3 source/scripts/liuqin_variant.py --ram 8 --prepare source/build/liuqin-device-8gb)"
+          python3 "$UNIXNU_DEVICE/scripts/prepare-uefi-overlay.py"
+          (cd UniXNU && python3 "$UNIXNU_DEVICE/scripts/build-liuqin-dtb.py")
+          (cd UniXNU && python3 "$UNIXNU_DEVICE/scripts/check-liuqin.py")
+          cat UniXNU/build/liuqin/check.json
+          grep -n 'HLOS' "$UNIXNU_UEFI/Platforms/Xiaomi/liuqinPkg/Library/MemoryMapLib/MemoryMapLib.c"
+
+      - name: Build BaseTools and SILICIUM_UEFI.fd
+        working-directory: mipad/uefi-sheng
+        run: |
+          PROJ="$(dirname "$PWD")"
+          EDK2="$PWD/Mu_Basecore"
+          make -C "$EDK2/BaseTools/Source/C" -j"$(nproc)" > "$PROJ/basetools.log" 2>&1 || { tail -40 "$PROJ/basetools.log" >&2; exit 1; }
+          export WORKSPACE="$PWD"
+          export EDK_TOOLS_PATH="$EDK2/BaseTools"
+          export CONF_PATH="$PWD/Conf"
+          mkdir -p "$CONF_PATH"
+          export PACKAGES_PATH="$PWD:$PWD/Platforms/Xiaomi:$PROJ/UniXNU/package:$PROJ/UniXNU/drivers/DarwinBoot:$EDK2:$PWD/Common/Mu:$PWD/Common/Mu_OEM_Sample:$PWD/Silicon/Qualcomm:$PWD/Silicon/Silicium:$PWD/Silicium-ACPI:$PWD/Silicium-ACPI/Platforms/Xiaomi:$PWD/Silicium-ACPI/Silicon/Qualcomm"
+          export CLANG_BIN="$RUNNER_TEMP/uefi-bin/"
+          export CLANGPDB_BIN="$RUNNER_TEMP/uefi-bin/"
+          export CLANGPDB_AARCH64_PREFIX="$RUNNER_TEMP/uefi-bin/"
+          export PYTHON_COMMAND=python3
+          export PYTHON3_ENABLE=TRUE
+          set +u
+          . "$EDK2/edksetup.sh" BaseTools
+          set -u
+          build -p Platforms/Xiaomi/liuqinPkg/liuqin.dsc \
+            -a AARCH64 -b DEBUG -t CLANGPDB -n "$(nproc)" \
+            -D FD_BASE=0xa7100000 -D FD_SIZE=0x300000 -D FD_BLOCKS=768 \
+            -D ENABLE_SECUREBOOT=1 -D DEVICE_MODEL=liuqin \
+            -D MEMORY_PROTECTION=TRUE -D SHIP_MODE=FALSE \
+            -D BUILDID_STRING=liuqin-macos27 -D LIUQIN_RAM_GB=8 -D SHENG_BOOT_GUARD=0
+          FD="Build/liuqinPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+          ls -lh "$FD"
+          python3 -c "import pathlib; b=pathlib.Path('$FD').read_bytes(); assert len(b)==0x300000 and b[0x28:0x2c]==b'_FVH', (len(b), b[0x28:0x2c]); print('FD VERIFIED OK:', len(b))"
+          sha256sum "$FD"
+
+      - name: Upload SILICIUM_UEFI.fd artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: liuqin-8g-uefi-ram7g
+          path: mipad/uefi-sheng/Build/liuqinPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd
+          retention-days: 14
+          if-no-files-found: error
